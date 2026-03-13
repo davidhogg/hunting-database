@@ -1,0 +1,231 @@
+# Hunting App – Database Schema Spec (Module A)
+
+**Version:** 1.2  
+**SRID:** EPSG:4326 (WGS 84) for all geometry columns
+
+---
+
+## 1. Entities and Relationships
+
+```mermaid
+erDiagram
+    site ||--o{ camera_placement : "hosts"
+    camera ||--o{ camera_placement : "placed at"
+    site ||--o{ weather_observation : "at"
+    camera ||--o{ image_asset : "captures"
+    image_asset }o--o| site : "at capture time"
+    site ||--o{ hunt : "at"
+    hunt ||--o{ hunt_sighting : "has"
+    hunt_sighting }o--|| image_asset : "optional ref"
+```
+
+- **site**: Hunting site, point of interest, or general location (stand, trail, feeding area, etc.).
+- **camera**: Trail camera (logical device). No fixed site or location; placement over time is in **camera_placement**.
+- **camera_placement**: Junction table for camera–site many-to-many. One row = one camera at one site for a period (start_at, end_at). Optional point geometry for exact position at that site.
+- **image_asset**: Single image from a camera; has camera_id and captured_at; optional **site_id** (site where the camera was when the image was taken). Has metadata, species/sex, etc.
+- **weather_observation**: One weather reading at a time for a site or region.
+- **hunt**: One hunting session (start/end, site, result, notes).
+- **hunt_sighting**: One animal sighting during a hunt; optionally references an image.
+
+---
+
+## 2. Table Definitions
+
+### 2.1 `site`
+
+| Column       | Type           | Nullable | Description |
+|-------------|----------------|----------|-------------|
+| id          | UUID           | NO       | Primary key (default gen_random_uuid()) |
+| name        | VARCHAR(255)   | NO       | Display name |
+| type        | VARCHAR(50)    | YES      | e.g. `stand`, `trail`, `feeding_area`, `blind`, `other` |
+| geom        | GEOMETRY(POINT, 4326) | YES | Location (WGS 84) |
+| notes       | TEXT           | YES      | Free-form notes |
+| created_at  | TIMESTAMPTZ    | NO       | Default now() |
+| updated_at  | TIMESTAMPTZ    | NO       | Default now() |
+
+**Indexes:** Primary key on `id`, spatial index on `geom`.
+
+---
+
+### 2.2 `camera`
+
+| Column       | Type           | Nullable | Description |
+|-------------|----------------|----------|-------------|
+| id          | UUID           | NO       | Primary key |
+| name        | VARCHAR(255)   | NO       | e.g. "North Trail Cam 1" |
+| description | TEXT           | YES      | Free-form description |
+| metadata    | JSONB          | YES      | Device-specific (model, settings, etc.) |
+| created_at  | TIMESTAMPTZ    | NO       | Default now() |
+| updated_at  | TIMESTAMPTZ    | NO       | Default now() |
+
+**Indexes:** Primary key on `id`.  
+**Note:** A camera has no fixed site or location; use **camera_placement** for "camera at site from start_at to end_at" and for location at a given time.
+
+---
+
+### 2.3 `camera_placement`
+
+| Column       | Type                 | Nullable | Description |
+|-------------|----------------------|----------|-------------|
+| id          | UUID                 | NO       | Primary key |
+| camera_id   | UUID                 | NO       | FK → camera.id |
+| site_id     | UUID                 | NO       | FK → site.id |
+| start_at    | TIMESTAMPTZ          | NO       | When the camera was placed at this site |
+| end_at      | TIMESTAMPTZ          | YES      | When it was removed (NULL = still there) |
+| location    | GEOMETRY(POINT, 4326)| YES      | Optional exact position at this site (else use site.geom) |
+| notes       | TEXT                 | YES      | Free-form notes |
+| created_at  | TIMESTAMPTZ          | NO       | Default now() |
+| updated_at  | TIMESTAMPTZ          | NO       | Default now() |
+
+**Indexes:** Primary key on `id`, FK on `camera_id`, FK on `site_id`, B-tree on (camera_id, start_at), B-tree on (site_id, start_at), spatial on `location`.  
+**Business rule:** For a given camera, placement periods (start_at, end_at) should not overlap (enforce in app or with an EXCLUDE constraint if desired).
+
+---
+
+### 2.4 `image_asset`
+
+| Column        | Type              | Nullable | Description |
+|---------------|-------------------|----------|-------------|
+| id            | UUID              | NO       | Primary key |
+| camera_id     | UUID              | NO       | FK → camera.id |
+| site_id       | UUID              | YES      | FK → site.id; site where camera was when image was taken (from placement at captured_at) |
+| file_path     | VARCHAR(1024)     | NO       | Relative path from image root (e.g. `2024/01/cam1_001.jpg`) |
+| captured_at   | TIMESTAMPTZ       | NO       | When the image was taken |
+| species       | VARCHAR(50)       | YES      | e.g. `deer`, `moose`, `bear`, `turkey`, `unknown` |
+| sex           | VARCHAR(20)       | YES      | Use `male` or `female` for all species (e.g. deer, moose). UI may show "buck"/"doe" for deer as display labels only. |
+| confidence    | NUMERIC(3,2)      | YES      | 0–1 if from automated classification |
+| location      | GEOMETRY(POINT, 4326) | YES  | From EXIF or camera |
+| temperature   | NUMERIC(5,2)     | YES      | °C at capture time (from camera/EXIF) |
+| metadata      | JSONB             | YES      | EXIF, camera ID from device, moon phase, etc. |
+| created_at    | TIMESTAMPTZ      | NO       | Default now() |
+| updated_at    | TIMESTAMPTZ      | NO       | Default now() |
+
+**Indexes:** Primary key on `id`, FK on `camera_id`, FK on `site_id`, B-tree on `captured_at`, B-tree on `species`, spatial on `location`, composite (camera_id, captured_at) for common filters.
+
+---
+
+### 2.6 `weather_observation`
+
+| Column        | Type           | Nullable | Description |
+|---------------|----------------|----------|-------------|
+| id            | UUID           | NO       | Primary key |
+| site_id       | UUID           | YES      | FK → site.id (NULL = region-wide) |
+| observed_at   | TIMESTAMPTZ    | NO       | Time of observation |
+| temperature   | NUMERIC(5,2)   | YES      | °C |
+| wind_speed    | NUMERIC(5,2)   | YES      | km/h (or consistent unit) |
+| wind_direction| INTEGER        | YES      | Degrees 0–360 |
+| precipitation | NUMERIC(6,2)   | YES      | mm |
+| metadata      | JSONB          | YES      | Source, conditions, etc. |
+| created_at    | TIMESTAMPTZ    | NO       | Default now() |
+
+**Indexes:** Primary key on `id`, FK on `site_id`, B-tree on `observed_at`, composite (site_id, observed_at) for time-series queries.
+
+---
+
+### 2.7 `hunt`
+
+| Column       | Type           | Nullable | Description |
+|-------------|----------------|----------|-------------|
+| id           | UUID           | NO       | Primary key |
+| site_id      | UUID           | YES      | FK → site.id |
+| start_time   | TIMESTAMPTZ    | NO       | Hunt start |
+| end_time     | TIMESTAMPTZ    | NO       | Hunt end |
+| result       | VARCHAR(50)    | YES      | e.g. `harvest`, `no_harvest`, `sighted` |
+| species_harvested | VARCHAR(50) | YES   | If harvest, which species |
+| notes        | TEXT           | YES      | Free-form notes |
+| created_at   | TIMESTAMPTZ    | NO       | Default now() |
+| updated_at   | TIMESTAMPTZ    | NO       | Default now() |
+
+**Indexes:** Primary key on `id`, FK on `site_id`, B-tree on `start_time`, `end_time`.
+
+---
+
+### 2.8 `hunt_sighting`
+
+| Column       | Type           | Nullable | Description |
+|-------------|----------------|----------|-------------|
+| id          | UUID           | NO       | Primary key |
+| hunt_id     | UUID           | NO       | FK → hunt.id |
+| species     | VARCHAR(50)    | YES      | e.g. `deer`, `moose` |
+| sex         | VARCHAR(20)    | YES      | `male` or `female` (buck/doe are deer-specific; store as male/female) |
+| count       | INTEGER        | YES      | Number seen |
+| image_id    | UUID           | YES      | FK → image_asset.id (optional) |
+| geom        | GEOMETRY(POINT, 4326) | YES | Where seen (optional) |
+| notes       | TEXT           | YES      | Free-form |
+| created_at  | TIMESTAMPTZ    | NO       | Default now() |
+| updated_at  | TIMESTAMPTZ    | NO       | Default now() |
+
+**Indexes:** Primary key on `id`, FK on `hunt_id`, FK on `image_id`, spatial on `geom`.
+
+---
+
+## 3. Geospatial Model
+
+- **SRID:** All geometry columns use **EPSG:4326** (WGS 84). Use `GEOMETRY(POINT, 4326)` for points.
+- **Tables with geometry:**
+  - `site.geom` – point (or could be polygon in future; v1 point only).
+  - `camera_placement.location` – point (optional; exact position at that site; else use site.geom).
+  - `image_asset.location` – point (optional; from EXIF or camera).
+  - `hunt_sighting.geom` – point (optional; where animal was seen).
+- **Camera location at a given time:** Resolve via the active `camera_placement` (where `captured_at` or query time is between `start_at` and `end_at`); use `camera_placement.location` if set, else `site.geom`.
+- **Spatial indexes:** Create a GIST index on each geometry column for bounding-box and distance queries.
+
+---
+
+## 4. Metadata Strategy
+
+- **First-class columns:** Core fields used in filters and UI (species, sex, captured_at, temperature, wind_*, etc.) are normal columns.
+- **JSONB `metadata`:** Used for:
+  - **camera:** Model, serial number, settings.
+  - **image_asset:** Full EXIF blob, moon phase, device-specific tags.
+  - **weather_observation:** Source identifier, raw API response snippet.
+- Keep filterable and display-critical fields as columns; use `metadata` for extensibility.
+
+---
+
+## 5. Example Rows (Conceptual)
+
+**site**
+| id   | name          | type  | geom           | notes        |
+|------|---------------|-------|----------------|--------------|
+| uuid1| North Stand   | stand | POINT(-79.4 44.2) | Good visibility |
+
+**camera**
+| id   | name             | description   |
+|------|------------------|---------------|
+| uuid2| North Trail Cam  | Facing east   |
+
+**camera_placement**
+| id   | camera_id | site_id | start_at          | end_at            | location         |
+|------|-----------|---------|-------------------|-------------------|------------------|
+| uuid2p| uuid2    | uuid1   | 2024-01-01 00:00  | 2024-02-01 00:00  | POINT(-79.401 44.201) |
+
+**image_asset**
+| id   | camera_id | site_id | file_path        | captured_at         | species | sex   | temperature |
+|------|-----------|---------|------------------|---------------------|---------|-------|-------------|
+| uuid3| uuid2     | uuid1   | 2024/01/cam1.jpg | 2024-01-15 06:30:00 | deer    | male  | -5.00       |
+
+**weather_observation**
+| id   | site_id | observed_at         | temperature | wind_speed | wind_direction | precipitation |
+|------|---------|---------------------|-------------|------------|----------------|---------------|
+| uuid4| uuid1   | 2024-01-15 07:00:00 | -6.00       | 12.00      | 270            | 0.00          |
+
+**hunt**
+| id   | site_id | start_time          | end_time            | result     | notes   |
+|------|---------|---------------------|---------------------|------------|---------|
+| uuid5| uuid1   | 2024-01-15 06:00:00 | 2024-01-15 10:00:00 | no_harvest | Cold AM |
+
+**hunt_sighting**
+| id   | hunt_id | species | sex  | count | notes      |
+|------|---------|---------|------|-------|------------|
+| uuid6| uuid5   | deer    | male | 1     | 6:45, east |
+
+---
+
+## 6. Change Log
+
+| Version | Date       | Changes |
+|---------|------------|---------|
+| 1.0     | 2025-03-13 | Initial schema (sites, cameras, images, weather, hunts, sightings). |
+| 1.1     | 2025-03-13 | Camera–site many-to-many via camera_placement; camera no longer has site_id/location; image_asset gains optional site_id. |
+| 1.2     | 2025-03-13 | Sex stored as `male` or `female` for all species; buck/doe/bull/cow reserved for UI display (e.g. deer only). |
