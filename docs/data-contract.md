@@ -12,7 +12,9 @@ This document summarizes the **stable v1 schema** and **sample payload shapes** 
 | `camera`             | Trail cameras (logical device; no fixed location) |
 | `camera_placement`   | Camera at site from start_at to end_at (many-to-many; location optional) |
 | `image_asset`        | Single image from a camera (path + metadata, species/sex; optional site_id at capture time) |
-| `weather_observation` | One weather reading per time/site |
+| `weather_observation` | One weather reading per time/site (historical/daily) |
+| `weather_current`     | Latest current conditions per site (one row per site) |
+| `weather_forecast`    | Forecast per site per timestep (one row per site per day) |
 | `hunt`               | One hunt session (site, start/end, result, notes) |
 | `hunt_sighting`       | One animal sighting during a hunt (optional image_id) |
 
@@ -84,17 +86,58 @@ Camera has no built-in site or location; for map display the API resolves **curr
 {
   "id": "d0000001-0001-4000-8000-000000000001",
   "site_id": "a0000001-0001-4000-8000-000000000001",
-  "observed_at": "2024-01-15T07:00:00Z",
+  "observed_at": "2024-01-15T00:00:00Z",
   "temperature": -6.0,
   "wind_speed": 12.0,
   "wind_direction": 270,
   "precipitation": 0.0,
-  "metadata": null,
+  "temp_max_c": -3.0,
+  "temp_min_c": -9.0,
+  "total_precip_mm": 0.0,
+  "snow_on_ground_cm": 15.0,
+  "max_gust_speed_kmh": 35.0,
+  "max_gust_direction_deg": 260,
+  "metadata": { "provider": "ClimateData.ca", "dataset": "221", "station_id": "BEATRICE CLIMATE" },
   "created_at": "2024-01-01T00:00:00Z"
 }
 ```
 
-### 2.5 Hunt
+### 2.5 Weather current (one per site)
+
+```json
+{
+  "id": "wc00001-0001-4000-8000-000000000001",
+  "site_id": "a0000001-0001-4000-8000-000000000001",
+  "updated_at": "2024-01-15T12:00:00Z",
+  "temperature": 2.5,
+  "precipitation": 0.0,
+  "weather_code": 0,
+  "wind_speed_kmh": 15.0,
+  "wind_direction": 270,
+  "wind_gusts_kmh": 22.0,
+  "metadata": { "provider": "Open-Meteo" }
+}
+```
+
+### 2.6 Weather forecast (per site per day)
+
+```json
+{
+  "id": "wf00001-0001-4000-8000-000000000001",
+  "site_id": "a0000001-0001-4000-8000-000000000001",
+  "forecast_for": "2024-01-16T00:00:00Z",
+  "temperature_max_c": 3.0,
+  "temperature_min_c": -2.0,
+  "precipitation_probability": 20,
+  "precipitation_sum_mm": 0.0,
+  "weather_code": 1,
+  "wind_speed_kmh_max": 18.0,
+  "wind_direction_dominant": 250,
+  "metadata": { "provider": "Open-Meteo" }
+}
+```
+
+### 2.7 Hunt
 
 ```json
 {

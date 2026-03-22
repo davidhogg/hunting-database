@@ -39,11 +39,13 @@ Connection string: `postgresql://hunting:hunting@localhost:5432/hunting`
 
 ## Apply migrations
 
-**AWS RDS** (from this repo root; load `.env` first):
+**AWS RDS** (from this repo root; load `.env` first). Password is passed via `PGPASSWORD` so special characters (e.g. `)`, `` ` ``) don't break the shell:
 
 ```bash
-set -a && source .env && set +a
-psql "host=$POSTGRES_HOST port=$POSTGRES_PORT dbname=$POSTGRES_DB user=$POSTGRES_USER sslmode=verify-full sslrootcert=$PGSSLROOTCERT password=$POSTGRES_PASSWORD" -f migrations/001_initial_schema.sql
+set -a && source ../.env && set +a
+export PGPASSWORD="$POSTGRES_PASSWORD"
+psql "host=$POSTGRES_HOST port=$POSTGRES_PORT dbname=$POSTGRES_DB user=$POSTGRES_USER sslmode=verify-full sslrootcert=$PGSSLROOTCERT" -f migrations/001_initial_schema.sql
+unset PGPASSWORD
 ```
 
 **Local Docker** (no SSL):  
@@ -54,8 +56,10 @@ psql "host=$POSTGRES_HOST port=$POSTGRES_PORT dbname=$POSTGRES_DB user=$POSTGRES
 After migrations, load sample data (with `.env` loaded):
 
 ```bash
-set -a && source .env && set +a
-psql "host=$POSTGRES_HOST port=$POSTGRES_PORT dbname=$POSTGRES_DB user=$POSTGRES_USER sslmode=verify-full sslrootcert=$PGSSLROOTCERT password=$POSTGRES_PASSWORD" -f seed/seed_data.sql
+set -a && source ../.env && set +a
+export PGPASSWORD="$POSTGRES_PASSWORD"
+psql "host=$POSTGRES_HOST port=$POSTGRES_PORT dbname=$POSTGRES_DB user=$POSTGRES_USER sslmode=verify-full sslrootcert=$PGSSLROOTCERT" -f seed/seed_data.sql
+unset PGPASSWORD
 ```
 
 ## Schema and queries

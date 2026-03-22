@@ -19,7 +19,7 @@ erDiagram
     hunt_sighting }o--|| image_asset : "optional ref"
 ```
 
-- **site**: Hunting site, point of interest, or general location (stand, trail, feeding area, etc.).
+- **site**: Hunting site, point of interest, or general location (stand, trail, feeder, etc.).
 - **camera**: Trail camera (logical device). No fixed site or location; placement over time is in **camera_placement**.
 - **camera_placement**: Junction table for camera–site many-to-many. One row = one camera at one site for a period (start_at, end_at). Optional point geometry for exact position at that site.
 - **image_asset**: Single image from a camera; has camera_id and captured_at; optional **site_id** (site where the camera was when the image was taken). Has metadata, species/sex, etc.
@@ -37,7 +37,7 @@ erDiagram
 |-------------|----------------|----------|-------------|
 | id          | UUID           | NO       | Primary key (default gen_random_uuid()) |
 | name        | VARCHAR(255)   | NO       | Display name |
-| type        | VARCHAR(50)    | YES      | e.g. `stand`, `trail`, `feeding_area`, `blind`, `other` |
+| type        | VARCHAR(50)    | YES      | e.g. `stand`, `trail`, `Feeder`, `blind`, `other` (legacy: `feeding_area`, `Feeding Area`) |
 | geom        | GEOMETRY(POINT, 4326) | YES | Location (WGS 84) |
 | notes       | TEXT           | YES      | Free-form notes |
 | created_at  | TIMESTAMPTZ    | NO       | Default now() |
@@ -106,19 +106,25 @@ erDiagram
 
 ### 2.6 `weather_observation`
 
-| Column        | Type           | Nullable | Description |
-|---------------|----------------|----------|-------------|
-| id            | UUID           | NO       | Primary key |
-| site_id       | UUID           | YES      | FK → site.id (NULL = region-wide) |
-| observed_at   | TIMESTAMPTZ    | NO       | Time of observation |
-| temperature   | NUMERIC(5,2)   | YES      | °C |
-| wind_speed    | NUMERIC(5,2)   | YES      | km/h (or consistent unit) |
-| wind_direction| INTEGER        | YES      | Degrees 0–360 |
-| precipitation | NUMERIC(6,2)   | YES      | mm |
-| metadata      | JSONB          | YES      | Source, conditions, etc. |
-| created_at    | TIMESTAMPTZ    | NO       | Default now() |
+| Column                 | Type           | Nullable | Description |
+|------------------------|----------------|----------|-------------|
+| id                     | UUID           | NO       | Primary key |
+| site_id                | UUID           | YES      | FK → site.id (NULL = region-wide) |
+| observed_at            | TIMESTAMPTZ    | NO       | Time of observation (for daily data use date at 00:00 UTC) |
+| temperature            | NUMERIC(5,2)   | YES      | °C (for daily imports = mean) |
+| wind_speed             | NUMERIC(5,2)   | YES      | km/h (or consistent unit) |
+| wind_direction         | INTEGER        | YES      | Degrees 0–360 |
+| precipitation          | NUMERIC(6,2)   | YES      | mm (for daily = daily total) |
+| temp_max_c             | NUMERIC(5,2)   | YES      | Daily max temperature (°C) |
+| temp_min_c             | NUMERIC(5,2)   | YES      | Daily min temperature (°C) |
+| total_precip_mm        | NUMERIC(6,2)   | YES      | Daily total precipitation (mm) |
+| snow_on_ground_cm      | NUMERIC(6,2)   | YES      | Snow on ground (cm) |
+| max_gust_speed_kmh     | NUMERIC(5,2)   | YES      | Speed of max gust (km/h) |
+| max_gust_direction_deg | INTEGER        | YES      | Direction of strongest gust (0–360°) |
+| metadata               | JSONB          | YES      | Source, conditions, etc. (e.g. provider, station_id) |
+| created_at             | TIMESTAMPTZ    | NO       | Default now() |
 
-**Indexes:** Primary key on `id`, FK on `site_id`, B-tree on `observed_at`, composite (site_id, observed_at) for time-series queries.
+**Indexes:** Primary key on `id`, FK on `site_id`, B-tree on `observed_at`, composite (site_id, observed_at); unique partial index on (site_id, observed_at) WHERE site_id IS NOT NULL for upserts.
 
 ---
 
@@ -156,6 +162,45 @@ erDiagram
 | updated_at  | TIMESTAMPTZ    | NO       | Default now() |
 
 **Indexes:** Primary key on `id`, FK on `hunt_id`, FK on `image_id`, spatial on `geom`.
+
+---
+
+### 2.9 `weather_current`
+
+| Column           | Type         | Nullable | Description |
+|------------------|--------------|----------|-------------|
+| id               | UUID         | NO       | Primary key |
+| site_id          | UUID         | NO       | FK → site.id, UNIQUE (one row per site) |
+| updated_at       | TIMESTAMPTZ  | NO       | When this snapshot was fetched |
+| temperature      | NUMERIC(5,2) | YES      | °C |
+| precipitation    | NUMERIC(6,2) | YES      | mm (current interval) |
+| weather_code     | INTEGER      | YES      | WMO code (0=clear, 61=rain, 71=snow, …) |
+| wind_speed_kmh   | NUMERIC(5,2) | YES      | km/h |
+| wind_direction   | INTEGER      | YES      | Degrees 0–360 |
+| wind_gusts_kmh   | NUMERIC(5,2) | YES      | km/h |
+| metadata         | JSONB        | YES      | e.g. `{"provider": "Open-Meteo"}` |
+
+**Indexes:** Primary key on `id`, UNIQUE on `site_id` (for upsert by site_id).
+
+---
+
+### 2.10 `weather_forecast`
+
+| Column                    | Type         | Nullable | Description |
+|---------------------------|--------------|----------|-------------|
+| id                        | UUID         | NO       | Primary key |
+| site_id                   | UUID         | NO       | FK → site.id |
+| forecast_for              | TIMESTAMPTZ  | NO       | The day (00:00) or hour this forecast is for |
+| temperature_max_c         | NUMERIC(5,2) | YES      | °C |
+| temperature_min_c         | NUMERIC(5,2) | YES      | °C |
+| precipitation_probability | INTEGER      | YES      | 0–100 % |
+| precipitation_sum_mm      | NUMERIC(6,2) | YES      | mm |
+| weather_code              | INTEGER      | YES      | WMO (type/condition) |
+| wind_speed_kmh_max        | NUMERIC(5,2) | YES      | km/h (if available) |
+| wind_direction_dominant   | INTEGER      | YES      | Degrees 0–360 (if available) |
+| metadata                  | JSONB        | YES      | e.g. provider |
+
+**Indexes:** Primary key on `id`, FK on `site_id`, UNIQUE on (site_id, forecast_for) for idempotent upserts.
 
 ---
 
@@ -229,3 +274,5 @@ erDiagram
 | 1.0     | 2025-03-13 | Initial schema (sites, cameras, images, weather, hunts, sightings). |
 | 1.1     | 2025-03-13 | Camera–site many-to-many via camera_placement; camera no longer has site_id/location; image_asset gains optional site_id. |
 | 1.2     | 2025-03-13 | Sex stored as `male` or `female` for all species; buck/doe/bull/cow reserved for UI display (e.g. deer only). |
+| 1.3     | 2025-03-17 | weather_observation: daily columns (temp_max_c, temp_min_c, total_precip_mm, snow_on_ground_cm, max_gust_*); unique (site_id, observed_at) for upserts. |
+| 1.4     | 2025-03-17 | weather_current (one row per site: current conditions); weather_forecast (one row per site per timestep). Open-Meteo integration. |
