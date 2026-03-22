@@ -1,6 +1,6 @@
 # Hunting App – Database Schema Spec (Module A)
 
-**Version:** 1.2  
+**Version:** 1.6  
 **SRID:** EPSG:4326 (WGS 84) for all geometry columns
 
 ---
@@ -9,6 +9,12 @@
 
 ```mermaid
 erDiagram
+    app_user ||--o{ site : "owns"
+    app_user ||--o{ camera : "owns"
+    app_user ||--o{ hunting_property : "owns"
+    hunting_property ||--o{ hunting_property_site : "includes"
+    site ||--o{ hunting_property_site : "member of"
+    hunting_property ||--o{ hunting_property_exclusion : "has"
     site ||--o{ camera_placement : "hosts"
     camera ||--o{ camera_placement : "placed at"
     site ||--o{ weather_observation : "at"
@@ -19,6 +25,7 @@ erDiagram
     hunt_sighting }o--|| image_asset : "optional ref"
 ```
 
+- **app_user**: Application user linked to an AWS Cognito identity. Every data row references an `app_user` via `owner_id`.
 - **site**: Hunting site, point of interest, or general location (stand, trail, feeder, etc.).
 - **camera**: Trail camera (logical device). No fixed site or location; placement over time is in **camera_placement**.
 - **camera_placement**: Junction table for camera–site many-to-many. One row = one camera at one site for a period (start_at, end_at). Optional point geometry for exact position at that site.
@@ -30,6 +37,34 @@ erDiagram
 ---
 
 ## 2. Table Definitions
+
+### 2.0 `app_user`
+
+| Column       | Type           | Nullable | Description |
+|-------------|----------------|----------|-------------|
+| id          | UUID           | NO       | Primary key (default gen_random_uuid()) |
+| cognito_sub | VARCHAR(255)   | YES      | AWS Cognito `sub` claim (UNIQUE) |
+| email       | VARCHAR(320)   | YES      | User's email address |
+| display_name| VARCHAR(255)   | YES      | Display name |
+| role        | VARCHAR(20)    | NO       | `admin` or `user` (default `user`) |
+| created_at  | TIMESTAMPTZ    | NO       | Default now() |
+
+**Indexes:** Primary key on `id`, UNIQUE on `cognito_sub`.  
+**RLS:** Enabled but NOT forced (application-level auth guards protect access).
+
+---
+
+### `owner_id` (all data tables)
+
+Every data table (`site`, `camera`, `camera_placement`, `image_asset`, `weather_observation`, `weather_current`, `weather_forecast`, `hunt`, `hunt_sighting`, `hunting_property`, `hunting_property_exclusion`, `hunting_property_site`) has:
+
+| Column   | Type | Nullable | Description |
+|----------|------|----------|-------------|
+| owner_id | UUID | NO       | FK → app_user.id; the user who owns this row |
+
+**Indexes:** B-tree on `owner_id` per table (for RLS filtering).
+
+---
 
 ### 2.1 `site`
 
@@ -267,7 +302,36 @@ erDiagram
 
 ---
 
-## 6. Change Log
+## 6. Hunting property (managed land)
+
+- **`hunting_property`**: `name` (case-insensitive unique via unique index on `LOWER(name)`), `country_code` (ISO 3166-1 alpha-2), optional `subdivision_code` (ISO 3166-2), `boundary` `GEOMETRY(MULTIPOLYGON, 4326)`, `notes`, timestamps. GIST on `boundary`.
+- **`hunting_property_exclusion`**: labeled no-hunt polygons (`label`, `reason`, `geom` `POLYGON, 4326`) inside the outer boundary; huntable area = boundary minus union of exclusions (enforced in Module C).
+- **`hunting_property_site`**: many-to-many between sites and properties. Every site must keep at least one row; deletes that would orphan sites are blocked in the API.
+- **Migration `005_hunting_property.sql`**: creates tables and seeds **Cottage** around existing site points, linking all sites.
+
+---
+
+## 7. Row Level Security (RLS)
+
+All data tables have RLS **enabled and forced** (migration `007_rls_policies.sql`). The backend sets two session variables per transaction:
+
+```sql
+SET LOCAL app.user_id   = '<uuid>';
+SET LOCAL app.user_role = 'admin' | 'user';
+```
+
+Two policies per table:
+
+| Policy            | Effect |
+|-------------------|--------|
+| `owner_isolation` | Users see only rows where `owner_id = current_setting('app.user_id')::uuid` |
+| `admin_bypass`    | Admins (`app.user_role = 'admin'`) see all rows |
+
+`app_user` has RLS enabled but **not forced** — the application role can always read/write it; access is guarded at the application layer.
+
+---
+
+## 8. Change Log
 
 | Version | Date       | Changes |
 |---------|------------|---------|
@@ -276,3 +340,5 @@ erDiagram
 | 1.2     | 2025-03-13 | Sex stored as `male` or `female` for all species; buck/doe/bull/cow reserved for UI display (e.g. deer only). |
 | 1.3     | 2025-03-17 | weather_observation: daily columns (temp_max_c, temp_min_c, total_precip_mm, snow_on_ground_cm, max_gust_*); unique (site_id, observed_at) for upserts. |
 | 1.4     | 2025-03-17 | weather_current (one row per site: current conditions); weather_forecast (one row per site per timestep). Open-Meteo integration. |
+| 1.5     | 2025-03-20 | Hunting property + exclusions + junction; site create requires property membership; ISO region fields. |
+| 1.6     | 2026-03-22 | Multi-user: `app_user` table, `owner_id` on all data tables, RLS policies (owner isolation + admin bypass). AWS Cognito authentication. |

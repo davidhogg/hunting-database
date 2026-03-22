@@ -8,6 +8,7 @@ This document summarizes the **stable v1 schema** and **sample payload shapes** 
 
 | Table                 | Purpose |
 |-----------------------|---------|
+| `app_user`           | Application user (linked to AWS Cognito `sub`); `admin` or `user` role |
 | `site`               | Hunting sites, stands, POIs (point geometry) |
 | `camera`             | Trail cameras (logical device; no fixed location) |
 | `camera_placement`   | Camera at site from start_at to end_at (many-to-many; location optional) |
@@ -17,10 +18,15 @@ This document summarizes the **stable v1 schema** and **sample payload shapes** 
 | `weather_forecast`    | Forecast per site per timestep (one row per site per day) |
 | `hunt`               | One hunt session (site, start/end, result, notes) |
 | `hunt_sighting`       | One animal sighting during a hunt (optional image_id) |
+| `hunting_property`   | Named property boundary (MultiPolygon) with country/subdivision |
+| `hunting_property_exclusion` | No-hunt zones within a property (Polygon) |
+| `hunting_property_site` | Many-to-many junction between properties and sites |
 
 **Geometry:** All coordinates are WGS 84 (EPSG:4326). Expose as `longitude` / `latitude` (or GeoJSON) in the API.
 
 **Image files:** Stored on disk; `image_asset.file_path` is relative to an image root. API should resolve to a URL (e.g. `/static/images/` + `file_path`).
+
+**Multi-user:** Every data table has an `owner_id` (FK → `app_user.id`). Row Level Security (RLS) ensures users see only their own data; admins see all. The `owner_id` column is **not** exposed in API responses — it is set automatically by the backend from the authenticated user's JWT.
 
 ---
 
@@ -164,10 +170,47 @@ Camera has no built-in site or location; for map display the API resolves **curr
 }
 ```
 
+### 2.8 User profile (`GET /me`)
+
+```json
+{
+  "id": "02327a1a-7940-4740-9f2b-b15150a66407",
+  "email": "dr.dhogg@gmail.com",
+  "display_name": "Admin",
+  "role": "admin"
+}
+```
+
+Returned for the currently authenticated user. The `id` is the `app_user.id` (not the Cognito `sub`).
+
+### 2.9 Hunting property
+
+```json
+{
+  "id": "hp000001-0001-4000-8000-000000000001",
+  "name": "Cottage",
+  "country_code": "CA",
+  "subdivision_code": "CA-ON",
+  "notes": null,
+  "boundary": { "type": "MultiPolygon", "coordinates": [ ... ] },
+  "exclusions": [
+    {
+      "id": "ex000001-0001-4000-8000-000000000001",
+      "label": "Neighbour's land",
+      "reason": "No permission",
+      "geometry": { "type": "Polygon", "coordinates": [ ... ] }
+    }
+  ],
+  "site_ids": ["a0000001-0001-4000-8000-000000000001"],
+  "created_at": "2024-01-01T00:00:00Z",
+  "updated_at": "2024-01-01T00:00:00Z"
+}
+```
+
 ---
 
 ## 3. Schema change process
 
-- **Version:** Schema spec and this contract are v1.2 (sex = male/female; camera–site many-to-many via camera_placement; image_asset.site_id).
+- **Version:** Schema spec and this contract are v1.6 (app_user, owner_id, RLS, Cognito auth). Earlier: v1.5 (hunting property), v1.4 (weather_current/forecast), v1.2 (sex = male/female; camera–site many-to-many).
 - **Changes:** Any change to tables or column semantics will be documented in [schema-spec.md](schema-spec.md) change log and reflected here (new or updated sample shapes).
 - **Backend/UI:** Module C and B should rely on this contract for request/response shapes; when the schema evolves, the API spec and this doc will be updated together.
