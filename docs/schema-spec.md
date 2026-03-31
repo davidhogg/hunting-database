@@ -1,6 +1,6 @@
 # Hunting App – Database Schema Spec (Module A)
 
-**Version:** 1.6  
+**Version:** 1.7  
 **SRID:** EPSG:4326 (WGS 84) for all geometry columns
 
 ---
@@ -21,8 +21,10 @@ erDiagram
     camera ||--o{ image_asset : "captures"
     image_asset }o--o| site : "at capture time"
     site ||--o{ hunt : "at"
-    hunt ||--o{ hunt_sighting : "has"
-    hunt_sighting }o--|| image_asset : "optional ref"
+    hunt }o--o| weather_observation : "weather_start"
+    hunt }o--o| weather_observation : "weather_end"
+    hunt ||--o{ hunt_animal : "has"
+    hunt_animal }o--|| image_asset : "optional ref"
 ```
 
 - **app_user**: Application user linked to an AWS Cognito identity. Every data row references an `app_user` via `owner_id`.
@@ -31,8 +33,8 @@ erDiagram
 - **camera_placement**: Junction table for camera–site many-to-many. One row = one camera at one site for a period (start_at, end_at). Optional point geometry for exact position at that site.
 - **image_asset**: Single image from a camera; has camera_id and captured_at; optional **site_id** (site where the camera was when the image was taken). Has metadata, species/sex, etc.
 - **weather_observation**: One weather reading at a time for a site or region.
-- **hunt**: One hunting session (start/end, site, result, notes).
-- **hunt_sighting**: One animal sighting during a hunt; optionally references an image.
+- **hunt**: One hunting session (start/end, site, result, notes). Optional FKs to **weather_observation** for immutable start/end snapshots (`weather_observation_start_id`, `weather_observation_end_id`).
+- **hunt_animal**: One animal line during a hunt — **kind** `sighting` or `harvest` (same columns as legacy `hunt_sighting`); optionally references an image.
 
 ---
 
@@ -56,7 +58,7 @@ erDiagram
 
 ### `owner_id` (all data tables)
 
-Every data table (`site`, `camera`, `camera_placement`, `image_asset`, `weather_observation`, `weather_current`, `weather_forecast`, `hunt`, `hunt_sighting`, `hunting_property`, `hunting_property_exclusion`, `hunting_property_site`) has:
+Every data table (`site`, `camera`, `camera_placement`, `image_asset`, `weather_observation`, `weather_current`, `weather_forecast`, `hunt`, `hunt_animal`, `hunting_property`, `hunting_property_exclusion`, `hunting_property_site`) has:
 
 | Column   | Type | Nullable | Description |
 |----------|------|----------|-------------|
@@ -172,24 +174,28 @@ Every data table (`site`, `camera`, `camera_placement`, `image_asset`, `weather_
 | start_time   | TIMESTAMPTZ    | NO       | Hunt start |
 | end_time     | TIMESTAMPTZ    | NO       | Hunt end |
 | result       | VARCHAR(50)    | YES      | e.g. `harvest`, `no_harvest`, `sighted` |
-| species_harvested | VARCHAR(50) | YES   | If harvest, which species |
+| weather_observation_start_id | UUID | YES | FK → weather_observation.id; dedicated row for conditions at hunt start (`ON DELETE SET NULL`) |
+| weather_observation_end_id   | UUID | YES | FK → weather_observation.id; dedicated row for conditions at hunt end (`ON DELETE SET NULL`) |
 | notes        | TEXT           | YES      | Free-form notes |
 | created_at   | TIMESTAMPTZ    | NO       | Default now() |
 | updated_at   | TIMESTAMPTZ    | NO       | Default now() |
 
-**Indexes:** Primary key on `id`, FK on `site_id`, B-tree on `start_time`, `end_time`.
+**Indexes:** Primary key on `id`, FK on `site_id`, B-tree on `start_time`, `end_time`, B-tree on `weather_observation_start_id` and `weather_observation_end_id`.
+
+**Note:** Legacy `species_harvested` was removed; harvest species live in **hunt_animal** rows with `kind = 'harvest'`.
 
 ---
 
-### 2.8 `hunt_sighting`
+### 2.8 `hunt_animal`
 
 | Column       | Type           | Nullable | Description |
 |-------------|----------------|----------|-------------|
 | id          | UUID           | NO       | Primary key |
 | hunt_id     | UUID           | NO       | FK → hunt.id |
+| kind        | VARCHAR(20)    | NO       | `sighting` or `harvest` (CHECK constraint) |
 | species     | VARCHAR(50)    | YES      | e.g. `deer`, `moose` |
 | sex         | VARCHAR(20)    | YES      | `male` or `female` (buck/doe are deer-specific; store as male/female) |
-| count       | INTEGER        | YES      | Number seen |
+| count       | INTEGER        | YES      | Number seen or harvested |
 | image_id    | UUID           | YES      | FK → image_asset.id (optional) |
 | geom        | GEOMETRY(POINT, 4326) | YES | Where seen (optional) |
 | notes       | TEXT           | YES      | Free-form |
@@ -197,6 +203,8 @@ Every data table (`site`, `camera`, `camera_placement`, `image_asset`, `weather_
 | updated_at  | TIMESTAMPTZ    | NO       | Default now() |
 
 **Indexes:** Primary key on `id`, FK on `hunt_id`, FK on `image_id`, spatial on `geom`.
+
+**Migration:** Table renamed from `hunt_sighting`; `kind` added with default `sighting`; former `hunt.species_harvested` backfilled as harvest rows.
 
 ---
 
@@ -246,7 +254,7 @@ Every data table (`site`, `camera`, `camera_placement`, `image_asset`, `weather_
   - `site.geom` – point (or could be polygon in future; v1 point only).
   - `camera_placement.location` – point (optional; exact position at that site; else use site.geom).
   - `image_asset.location` – point (optional; from EXIF or camera).
-  - `hunt_sighting.geom` – point (optional; where animal was seen).
+  - `hunt_animal.geom` – point (optional; where animal was seen or harvested).
 - **Camera location at a given time:** Resolve via the active `camera_placement` (where `captured_at` or query time is between `start_at` and `end_at`); use `camera_placement.location` if set, else `site.geom`.
 - **Spatial indexes:** Create a GIST index on each geometry column for bounding-box and distance queries.
 
@@ -291,14 +299,14 @@ Every data table (`site`, `camera`, `camera_placement`, `image_asset`, `weather_
 | uuid4| uuid1   | 2024-01-15 07:00:00 | -6.00       | 12.00      | 270            | 0.00          |
 
 **hunt**
-| id   | site_id | start_time          | end_time            | result     | notes   |
-|------|---------|---------------------|---------------------|------------|---------|
-| uuid5| uuid1   | 2024-01-15 06:00:00 | 2024-01-15 10:00:00 | no_harvest | Cold AM |
+| id   | site_id | start_time          | end_time            | result     | weather_observation_start_id | weather_observation_end_id | notes   |
+|------|---------|---------------------|---------------------|------------|------------------------------|----------------------------|---------|
+| uuid5| uuid1   | 2024-01-15 06:00:00 | 2024-01-15 10:00:00 | no_harvest | uuid4a                       | uuid4b                     | Cold AM |
 
-**hunt_sighting**
-| id   | hunt_id | species | sex  | count | notes      |
-|------|---------|---------|------|-------|------------|
-| uuid6| uuid5   | deer    | male | 1     | 6:45, east |
+**hunt_animal**
+| id   | hunt_id | kind     | species | sex  | count | notes      |
+|------|---------|----------|---------|------|-------|------------|
+| uuid6| uuid5   | sighting | deer    | male | 1     | 6:45, east |
 
 ---
 
@@ -342,3 +350,4 @@ Two policies per table:
 | 1.4     | 2025-03-17 | weather_current (one row per site: current conditions); weather_forecast (one row per site per timestep). Open-Meteo integration. |
 | 1.5     | 2025-03-20 | Hunting property + exclusions + junction; site create requires property membership; ISO region fields. |
 | 1.6     | 2026-03-22 | Multi-user: `app_user` table, `owner_id` on all data tables, RLS policies (owner isolation + admin bypass). AWS Cognito authentication. |
+| 1.7     | 2026-03-31 | `hunt`: optional `weather_observation_start_id` / `weather_observation_end_id`; drop `species_harvested`. `hunt_sighting` renamed to **hunt_animal** with `kind` (`sighting` \| `harvest`). |

@@ -1,6 +1,6 @@
 # Hunting App – Data Contract for Backend & UI Agents (Module A)
 
-This document summarizes the **stable v1 schema** and **sample payload shapes** so Module C (FastAPI) and Module B (React) can implement against a known contract. For full column definitions and constraints, see [schema-spec.md](schema-spec.md).
+This document summarizes the **stable v1 schema** and **sample payload shapes** so Module C (FastAPI) and Module B (React) can implement against a known contract. For full column definitions and constraints, see [hunting-database/docs/schema-spec.md](../hunting-database/docs/schema-spec.md).
 
 ---
 
@@ -16,8 +16,8 @@ This document summarizes the **stable v1 schema** and **sample payload shapes** 
 | `weather_observation` | One weather reading per time/site (historical/daily) |
 | `weather_current`     | Latest current conditions per site (one row per site) |
 | `weather_forecast`    | Forecast per site per timestep (one row per site per day) |
-| `hunt`               | One hunt session (site, start/end, result, notes) |
-| `hunt_sighting`       | One animal sighting during a hunt (optional image_id) |
+| `hunt`               | One hunt session (site, start/end, result, notes; optional FKs to two **weather_observation** rows for start/end snapshots) |
+| `hunt_animal`        | One animal line during a hunt: **kind** `sighting` or `harvest` (optional image_id); renamed from `hunt_sighting` |
 | `hunting_property`   | Named property boundary (MultiPolygon) with country/subdivision |
 | `hunting_property_exclusion` | No-hunt zones within a property (Polygon) |
 | `hunting_property_site` | Many-to-many junction between properties and sites |
@@ -103,7 +103,7 @@ Camera has no built-in site or location; for map display the API resolves **curr
   "snow_on_ground_cm": 15.0,
   "max_gust_speed_kmh": 35.0,
   "max_gust_direction_deg": 260,
-  "metadata": { "provider": "ClimateData.ca", "dataset": "221", "station_id": "BEATRICE CLIMATE" },
+  "metadata": { "provider": "Open-Meteo" },
   "created_at": "2024-01-01T00:00:00Z"
 }
 ```
@@ -153,11 +153,19 @@ Camera has no built-in site or location; for map display the API resolves **curr
   "start_time": "2024-01-15T06:00:00Z",
   "end_time": "2024-01-15T10:00:00Z",
   "result": "no_harvest",
-  "species_harvested": null,
   "notes": "Cold morning, saw one male deer at 6:45",
-  "sightings": [
+  "weather_start": {
+    "id": "w0000001-0001-4000-8000-000000000001",
+    "observed_at": "2024-01-15T06:00:00Z",
+    "temperature": -6.0,
+    "wind_speed": 12.0,
+    "wind_direction": 270
+  },
+  "weather_end": null,
+  "animals": [
     {
       "id": "f0000001-0001-4000-8000-000000000001",
+      "kind": "sighting",
       "species": "deer",
       "sex": "male",
       "count": 1,
@@ -169,6 +177,8 @@ Camera has no built-in site or location; for map display the API resolves **curr
   "updated_at": "2024-01-01T00:00:00Z"
 }
 ```
+
+Responses may still include a **`sightings`** key as an alias of **`animals`** for backward compatibility.
 
 ### 2.8 User profile (`GET /me`)
 
@@ -211,6 +221,91 @@ Returned for the currently authenticated user. The `id` is the `app_user.id` (no
 
 ## 3. Schema change process
 
-- **Version:** Schema spec and this contract are v1.6 (app_user, owner_id, RLS, Cognito auth). Earlier: v1.5 (hunting property), v1.4 (weather_current/forecast), v1.2 (sex = male/female; camera–site many-to-many).
-- **Changes:** Any change to tables or column semantics will be documented in [schema-spec.md](schema-spec.md) change log and reflected here (new or updated sample shapes).
+- **Version:** Schema spec and this contract are v1.7 (hunt weather FKs, **hunt_animal** + `kind`; v1.6 app_user, owner_id, RLS, Cognito auth). Earlier: v1.5 (hunting property), v1.4 (weather_current/forecast), v1.2 (sex = male/female; camera-site many-to-many).
+- **Changes:** Any change to tables or column semantics will be documented in [hunting-database/docs/schema-spec.md](../hunting-database/docs/schema-spec.md) change log and reflected here (new or updated sample shapes).
 - **Backend/UI:** Module C and B should rely on this contract for request/response shapes; when the schema evolves, the API spec and this doc will be updated together.
+
+---
+
+## 4. Error contract (API)
+
+The backend now standardizes API errors with this envelope for migrated business-error paths:
+
+```json
+{
+  "error": {
+    "code": "string",
+    "message": "string"
+  }
+}
+```
+
+For framework-level request validation failures (422), responses include the same `error` envelope plus a compatibility `detail` payload:
+
+```json
+{
+  "error": {
+    "code": "invalid_request",
+    "message": "Validation failed"
+  },
+  "detail": [ /* FastAPI validation details */ ]
+}
+```
+
+Some non-migrated default HTTPException paths may still return `{"detail": ...}`.
+
+---
+
+## 5. High-level diagrams
+
+### 5.1 Database ER (high level)
+
+```mermaid
+erDiagram
+    app_user ||--o{ site : owns
+    app_user ||--o{ camera : owns
+    app_user ||--o{ image_asset : owns
+    app_user ||--o{ weather_observation : owns
+    app_user ||--o{ weather_current : owns
+    app_user ||--o{ weather_forecast : owns
+    app_user ||--o{ hunt : owns
+    app_user ||--o{ hunt_animal : owns
+    app_user ||--o{ hunting_property : owns
+    app_user ||--o{ hunting_property_exclusion : owns
+    app_user ||--o{ hunting_property_site : owns
+
+    camera ||--o{ camera_placement : placed
+    site ||--o{ camera_placement : hosts
+    camera ||--o{ image_asset : captures
+    site ||--o{ weather_observation : observed_at
+    site ||--o| weather_current : current_at
+    site ||--o{ weather_forecast : forecast_at
+    site ||--o{ hunt : used_for
+    hunt }o--o| weather_observation : weather_start
+    hunt }o--o| weather_observation : weather_end
+    hunt ||--o{ hunt_animal : has
+    image_asset ||--o{ hunt_animal : referenced_by
+    hunting_property ||--o{ hunting_property_exclusion : has
+    hunting_property ||--o{ hunting_property_site : links
+    site ||--o{ hunting_property_site : links
+```
+
+### 5.2 Application architecture (high level)
+
+```mermaid
+flowchart LR
+    FE[Frontend SPA\nReact + TypeScript + Vite]
+    BE[Backend API\nFastAPI (Python)]
+    DB[(PostgreSQL + PostGIS)]
+    IMG[(Image storage\nS3 in prod / local static in dev)]
+    COG[Cognito\nJWT auth]
+    WX[Open-Meteo\nweather provider]
+
+    FE -->|HTTPS JSON API| BE
+    FE -->|Sign-in / tokens| COG
+    BE -->|JWT verification + user mapping| COG
+    BE -->|SQL + spatial queries| DB
+    BE -->|Read/write image metadata| DB
+    BE -->|Serve/resolve image URLs| IMG
+    BE -->|Fetch weather data| WX
+```
