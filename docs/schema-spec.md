@@ -312,7 +312,7 @@ Every data table (`site`, `camera`, `camera_placement`, `image_asset`, `weather_
 
 ## 6. Hunting property (managed land)
 
-- **`hunting_property`**: `name` (case-insensitive unique via unique index on `LOWER(name)`), `country_code` (ISO 3166-1 alpha-2), optional `subdivision_code` (ISO 3166-2), `boundary` `GEOMETRY(MULTIPOLYGON, 4326)`, `notes`, timestamps. GIST on `boundary`.
+- **`hunting_property`**: `name` (case-insensitive unique per `owner_id` via unique index on `(owner_id, LOWER(name))`; migration `016_hunting_property_name_per_owner.sql`), `country_code` (ISO 3166-1 alpha-2), optional `subdivision_code` (ISO 3166-2), `boundary` `GEOMETRY(MULTIPOLYGON, 4326)`, `notes`, timestamps. GIST on `boundary`.
 - **`hunting_property_exclusion`**: labeled no-hunt polygons (`label`, `reason`, `geom` `POLYGON, 4326`) inside the outer boundary; huntable area = boundary minus union of exclusions (enforced in Module C).
 - **`hunting_property_site`**: many-to-many between sites and properties. Every site must keep at least one row; deletes that would orphan sites are blocked in the API.
 - **Migration `005_hunting_property.sql`**: creates tables and seeds **Cottage** around existing site points, linking all sites.
